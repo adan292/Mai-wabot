@@ -1,4 +1,5 @@
 import { ZenCommand } from '../../lib/core/factory.js';
+import { downloadContentFromMessage } from '@whiskeysockets/baileys';
 
 export default new ZenCommand('pvt')
   .setCooldown(5)
@@ -6,7 +7,16 @@ export default new ZenCommand('pvt')
   .requireRegistration()
   .setUsage('(responde a un video)')
   .onExecute(async (ctx) => {
-    const quoted = ctx.rawMsg.message?.extendedTextMessage?.contextInfo?.quotedMessage;
+    const contextInfo = ctx.rawMsg.message?.extendedTextMessage?.contextInfo;
+    let quoted = contextInfo?.quotedMessage;
+
+    // Desempaquetar viewOnce / ephemeral / documentWithCaption
+    quoted = quoted?.viewOnceMessageV2?.message
+      || quoted?.viewOnceMessage?.message
+      || quoted?.ephemeralMessage?.message
+      || quoted?.documentWithCaptionMessage?.message
+      || quoted;
+
     const video = quoted?.videoMessage;
 
     if (!video) {
@@ -20,13 +30,28 @@ export default new ZenCommand('pvt')
     await ctx.react('⏳');
 
     try {
-      const buffer = Buffer.from(await ctx.sock.downloadMedia(video, 'video'));
+      // Descarga correcta en Baileys
+      const stream = await downloadContentFromMessage(video, 'video');
+      const chunks = [];
+      for await (const chunk of stream) chunks.push(chunk);
+      const buffer = Buffer.concat(chunks);
+
       if (!buffer.length) throw new Error('El video descargado está vacío.');
+
+      // WhatsApp solo acepta PTV de max 60s, avisamos si es muy pesado
+      if (buffer.length > 16 * 1024 * 1024) {
+        await ctx.react('⚠️');
+        return ctx.reply(
+          `『 ⚠️ 』 *VIDEO MUY PESADO*\n\n` +
+          `> El video pesa más de 16MB, WhatsApp no lo deja mandar como nota de video 😭`
+        );
+      }
 
       await ctx.sock.sendMessage(ctx.chat, {
         video: buffer,
         mimetype: video.mimetype || 'video/mp4',
-        ptv: true
+        ptv: true,
+        gifPlayback: false,
       }, { quoted: ctx.rawMsg });
 
       await ctx.react('✅');
